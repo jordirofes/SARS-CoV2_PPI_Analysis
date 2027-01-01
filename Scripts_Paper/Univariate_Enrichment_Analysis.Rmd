@@ -13,7 +13,7 @@ knitr::opts_chunk$set(echo = TRUE)
 ## Required packages
 
 ```{r}
-library(ProteoNet)
+library(NetCoDA)
 library(org.Hs.eg.db)
 library(clusterProfiler)
 library(matrixStats)

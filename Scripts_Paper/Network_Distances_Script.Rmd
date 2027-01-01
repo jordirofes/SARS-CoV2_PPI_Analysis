@@ -40,7 +40,7 @@ obj_dir <- paste0(params$output_dir, params$db_id, "_", params$correlation_facto
 if(file.exists(obj_dir)){
     corr_dt <- readRDS(obj_dir)
     corr_plot <- list(corr_dt,
-                      ProteoNet:::.fc_distance_plot(mean_fc_dt = corr_dt, 
+                      NetCoDA:::.fc_distance_plot(mean_fc_dt = corr_dt, 
                                                     random = params$random, 
                                                     palette = params$palette,  
                                                     max_dist = params$max_dist, 
@@ -100,7 +100,7 @@ for (contrast in params$contrast_list){
     if(file.exists(obj_dir)){
         ctrs_dt <- readRDS(obj_dir)
         ctrs_plot <- list(ctrs_dt,
-                          ProteoNet:::.fc_distance_plot(mean_fc_dt = ctrs_dt, 
+                          NetCoDA:::.fc_distance_plot(mean_fc_dt = ctrs_dt, 
                                                         random = params$random, 
                                                         palette = params$palette, 
                                                         max_dist = params$max_dist, 
@@ -166,7 +166,7 @@ for (contrast in params$contrast_list){
     if(file.exists(obj_dir)){
         ctrs_dt <- readRDS(obj_dir)
         ctrs_plot_sign <- list(ctrs_dt,
-                          ProteoNet:::.fc_distance_plot(mean_fc_dt = ctrs_dt, 
+                          NetCoDA:::.fc_distance_plot(mean_fc_dt = ctrs_dt, 
                                                         random = params$random, 
                                                         palette = params$palette, 
                                                         max_dist = params$max_dist, 

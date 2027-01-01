@@ -15,7 +15,7 @@ knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
 ```
 
 ```{r}
-library(ProteoNet)
+library(NetCoDA)
 library(igraph)
 library(ggplot2)
 library(RColorBrewer)
@@ -37,7 +37,7 @@ names(prot_db_dir) <- db_names
 
 prot_dt <- readRDS("../SARS_CoV_PPI_Analysis/Sars_CoV_exp_merged_dt.rds")
 
-proteoNet_obj <- createProteoNetExp(exp_assay = prot_dt, uniprotCol = "rownames")
+proteoNet_obj <- createNetCoDAExp(exp_assay = prot_dt, uniprotCol = "rownames")
 
 
 db_info_list <- c("HI-II-14 Interactome Database",
