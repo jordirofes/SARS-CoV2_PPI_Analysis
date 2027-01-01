@@ -1,0 +1,62 @@
+---
+title: "Parse Interactome database"
+author: "Jordi Rofes Herrera"
+date: "15/2/2022"
+output: html_document
+params:
+    database_path: "./HuRI.tsv"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+output_dir <- "../../Processed_DBs/"
+database <- read.table(params$database_path, header = FALSE, sep = "\t")
+
+
+db_ensembl_unique <- unique(unlist(database))
+
+
+library(AnnotationDbi)
+library(org.Hs.eg.db)
+found_unip <- AnnotationDbi::select(x = org.Hs.eg.db, keys = db_ensembl_unique, 
+                                    columns = "UNIPROT", keytype = "ENSEMBL") 
+
+
+```
+
+```{r}
+prot_ids <- unique(c(database$V1, database$V2))
+
+prot_id_to_uni <- sapply(prot_ids, function(pr_id){
+    paste(found_unip$UNIPROT[pr_id == found_unip$ENSEMBL], collapse = ";")
+})
+names(prot_id_to_uni) <- prot_ids
+
+database_found <- data.frame("V1" = prot_id_to_uni[database$V1], 
+                             "V2" = prot_id_to_uni[database$V2])
+
+found_ids <- !is.na(database_found$V1) & !is.na(database_found$V2)
+
+database_found_links <- database_found[found_ids,]
+
+database_found_links <- apply(database_found_links, 1 , function(prot_link){
+    expand.grid(strsplit(prot_link, ";"))
+})
+
+database_found_links <- data.table::rbindlist(database_found_links)
+
+database_found_links <- database_found_links[database_found_links$V1 != "NA" & 
+                                                 database_found_links$V2 != "NA",]
+
+database_found_links <- igraph::graph_from_edgelist(as.matrix(database_found_links), directed = FALSE)
+database_found_links <- igraph::simplify(database_found_links)
+database_found_links <- igraph::as_edgelist(database_found_links)
+
+write.table(database_found_links, paste0(output_dir, "HuRI_parsed.tsv"),
+            sep = "\t", col.names = TRUE, row.names = FALSE)
+
+```
+

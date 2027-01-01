@@ -1,0 +1,307 @@
+---
+title: "Univariate_GO_Tests"
+author: "Jordi Rofes Herrera"
+date: '2022-10-27'
+output: html_document
+---
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Required packages
+
+```{r}
+library(ProteoNet)
+library(org.Hs.eg.db)
+library(clusterProfiler)
+library(matrixStats)
+library(ggplot2)
+library(igraph)
+library(AnnotationDbi)
+library(limma)
+library(gprofiler2)
+library(openxlsx)
+
+```
+
+
+```{r}
+output_dir <- "../SARS_CoV_PPI_Analysis/Univariate_Results/"
+if(!dir.exists(output_dir)){dir.create(output_dir)}
+```
+
+## KEGG DB
+
+```{r}
+## KEGG parse
+kegg_db_enrich_path <- "../kegg_human_db_info.rds"
+kegg_db_proc_path <- "../kegg_human_db_proc.rds"
+
+if(!file.exists(kegg_db_enrich_path)){
+    library(KEGGREST)
+    pathway_ids <- names(KEGGREST::keggList(database = "pathway", 
+                                            organism = "hsa"))
+    
+    kegg_db_info <- lapply(pathway_ids, function(x){keggGet(x)[[1]]})
+    names(kegg_db_info) <- pathway_ids
+    # kegg_db_list <- kegg_db_info[sapply(kegg_db_info, function(x){
+    #     is.null(x$CLASS) || !grepl("Human", x$CLASS)
+    # })]
+    # 
+    saveRDS(kegg_db_info, kegg_db_enrich_path)
+    
+    kegg_db_proc <- list()
+    
+    kegg_db_proc$term2gene <- do.call(rbind, lapply(names(kegg_db_info), function(kegg_id){
+        kegg_entry <- kegg_db_info[[kegg_id]]
+        gene_ids <- kegg_entry$GENE
+        cp_ids <- kegg_entry$COMPOUND
+        if(is.null(gene_ids)){
+            gene_dt <- data.frame("TERM" = character(0),
+                                  "GENE" = character(0),
+                                  "type" = character(0))
+        } else{
+            gene_ids <- gene_ids[seq_along(gene_ids) %% 2 == 1]    
+            gene_dt <- data.frame("TERM" = kegg_id, "GENE" = gene_ids, "type" = "gene_id")
+        
+        }
+        
+        if(is.null(cp_ids)){
+            cp_dt <- data.frame("TERM" = character(0),
+                                  "GENE" = character(0),
+                                  "type" = character(0))
+        } else{
+            cp_dt <- data.frame("TERM" = kegg_id, "GENE" = names(cp_ids), "type" = "metab_id")
+        }
+        
+        rbind(cp_dt, gene_dt)
+    }))
+    
+    kegg_db_proc$term2name <- data.frame("TERM" = names(kegg_db_info),
+                                         "NAME" = sapply(kegg_db_info, function(x){x$NAME}))
+    
+    saveRDS(kegg_db_proc, kegg_db_proc_path)
+    
+    
+    # saveRDS(kegg_db_info, kegg_db_path)
+} else{
+    kegg_db_proc <- readRDS(kegg_db_proc_path)
+}
+
+kegg_db_filt <- kegg_db_proc
+kegg_db_filt$term2gene <- kegg_db_filt$term2gene[kegg_db_filt$term2gene$type == "gene_id",]
+
+kegg_db_filt_uni <- kegg_db_filt
+
+kegg_db_filt_uni$term2gene$GENE <- mapIds(org.Hs.eg.db, kegg_db_filt_uni$term2gene$GENE, 
+                                        column = "UNIPROT", keytype = "ENTREZID", multiVals = "first")
+
+```
+
+
+## ORA
+
+```{r}
+sars_exp_list <- readRDS("../SARS_CoV_PPI_Analysis/Sars_CoV_exp_merged_dt.rds")
+
+string700_found <- readRDS("../SARS_CoV_PPI_Analysis/string700_results/ProteoNet_obj.rds")
+
+sars_rd <- rowData(sars_exp_list)
+
+unverse_prots <- names(V(string700_found@PPIdb@PPIgraph))
+
+sars_pvals <- sars_rd[,grepl("\\.adj\\.P\\.Val", colnames(sars_rd))]
+
+gene_list_enrich <- lapply(sars_pvals, function(ctrs_dt){
+    rownames(sars_pvals)[ctrs_dt <= 0.05 &
+                             rownames(sars_pvals) %in% unverse_prots] 
+}) 
+
+
+ora_enrich_res <- lapply(gene_list_enrich, function(x){
+    if(length(x) == 0){return(NULL)}
+    enrichGO(gene = x, OrgDb = org.Hs.eg.db, keyType = "UNIPROT", ont = "BP", 
+                pAdjustMethod = "fdr", universe = NULL, pvalueCutoff = 0.05)    
+})
+
+
+ora_enrich_res_prots <- lapply(gene_list_enrich, function(x){
+    if(length(x) == 0){return(NULL)}
+    enrichGO(gene = x, OrgDb = org.Hs.eg.db, keyType = "UNIPROT", ont = "BP", 
+                pAdjustMethod = "fdr", universe = unverse_prots, pvalueCutoff = 0.05)    
+})
+
+ora_enrich_res_all <- lapply(gene_list_enrich, function(x){
+    if(length(x) == 0){return(NULL)}
+    enrichGO(gene = x, OrgDb = org.Hs.eg.db, keyType = "UNIPROT", ont = "ALL", 
+                pAdjustMethod = "fdr", universe = NULL, pvalueCutoff = 0.05)    
+})
+
+ora_enrich_res_prots_all <- lapply(gene_list_enrich, function(x){
+    if(length(x) == 0){return(NULL)}
+    enrichGO(gene = x, OrgDb = org.Hs.eg.db, keyType = "UNIPROT", ont = "ALL", 
+                pAdjustMethod = "fdr", universe = unverse_prots, pvalueCutoff = 0.05)    
+})
+```
+
+
+```{r}
+kegg_ora_ernich_res <- lapply(gene_list_enrich, function(x){
+    if(length(x) == 0){return(NULL)}
+    enricher(gene = x, pAdjustMethod = "fdr", universe = NULL, 
+             pvalueCutoff = 0.05, TERM2GENE = kegg_db_filt_uni$term2gene,
+                                        TERM2NAME = kegg_db_filt_uni$term2name)    
+})
+kegg_ora_ernich_res_prots <- lapply(gene_list_enrich, function(x){
+    if(length(x) == 0){return(NULL)}
+    enricher(gene = x, pAdjustMethod = "fdr", universe = unverse_prots, 
+            pvalueCutoff = 0.05, TERM2GENE = kegg_db_filt_uni$term2gene,
+            TERM2NAME = kegg_db_filt_uni$term2name)    
+})
+```
+
+## GSEA
+
+
+```{r}
+fc_dt <- sars_rd[,grepl("\\.logFC", colnames(sars_rd))]
+fc_dt <- fc_dt[rownames(fc_dt) %in% unverse_prots,]
+set.seed(11037)
+gse_res <- lapply(fc_dt, function(fc_vect){
+    
+    names(fc_vect) <- rownames(fc_dt)
+    gseGO(geneList = sort(fc_vect, decreasing = TRUE), ont = "BP", 
+        OrgDb = org.Hs.eg.db, keyType = "UNIPROT" )
+})
+
+gse_res_all <- lapply(fc_dt, function(fc_vect){
+    names(fc_vect) <- rownames(fc_dt)
+    gseGO(geneList = sort(fc_vect, decreasing = TRUE), ont = "ALL", 
+        OrgDb = org.Hs.eg.db, keyType = "UNIPROT")
+})
+
+gse_res_kegg <- lapply(fc_dt, function(fc_vect){
+    names(fc_vect) <- rownames(fc_dt)
+    GSEA(geneList = sort(fc_vect, decreasing = TRUE), 
+         TERM2GENE = kegg_db_filt_uni$term2gene,
+         TERM2NAME = kegg_db_filt_uni$term2name)
+})
+```
+
+```{r}
+gsea_list <- list("BP" = gse_res,
+             "ALL" = gse_res_all, "KEGG" = gse_res_kegg)
+
+saveRDS(gsea_list, "../SARS_CoV_PPI_Analysis/Univariate_Results/GSEA_enrich_results_list_string700f.rds")
+
+
+ora_list <- list("All_Universe" = ora_enrich_res, "Detected_Universe" = ora_enrich_res_prots,
+             "All_Universe_ALL_ONT" = ora_enrich_res_all, "Detected_Universe_ALL_ONT" = ora_enrich_res_prots_all,
+             "All_Universe_KEGG" = kegg_ora_ernich_res, "Detected_Universe_KEGG" = kegg_ora_ernich_res_prots
+             )
+saveRDS(ora_list,
+        "../SARS_CoV_PPI_Analysis/Univariate_Results/ORA_enrich_results_list_string700f.rds")
+```
+
+
+```{r}
+lapply(names(gsea_list), function(gse_id){
+    gse_df <- gsea_list[[gse_id]]
+    wb_dt <- createWorkbook()
+    
+    lapply(ctrs_ids, function(ctrs_id){
+        ctrs_id_mod <- make.names(ctrs_id)
+        ctrs_res <- gse_df[[ctrs_id]]
+        addWorksheet(wb = wb_dt, sheetName = ctrs_id_mod)  
+        writeData(wb = wb_dt, sheet = ctrs_id_mod, x = ctrs_res)
+    })
+    saveWorkbook(wb_dt, paste0("../SARS_CoV_PPI_Analysis/string700_results/", "GSEA_",
+                            gse_id, "_Results.xlsx"), overwrite = TRUE)
+})
+
+
+lapply(names(ora_list), function(gse_id){
+    gse_df <- ora_list[[gse_id]]
+    wb_dt <- createWorkbook()
+    
+    names(gse_df) <- gsub("\\.adj\\.P\\.Val", "\\.logFC", names(gse_df))
+
+    
+    lapply(ctrs_ids, function(ctrs_id){
+        ctrs_id_mod <- make.names(ctrs_id)
+        ctrs_res <- gse_df[[ctrs_id]]
+        addWorksheet(wb = wb_dt, sheetName = ctrs_id_mod)  
+        writeData(wb = wb_dt, sheet = ctrs_id_mod, x = ctrs_res)
+    })
+    saveWorkbook(wb_dt, paste0("../SARS_CoV_PPI_Analysis/string700_results/", "ORA_",
+                            gse_id, "_Results.xlsx"), overwrite = TRUE)
+})
+```
+
+
+```{r}
+# univariate_results_list <- readRDS("../SarsCoVPPIanalysis_new/Sars_CoV_full_model_lima.rds")
+# univariate_GO_test_results(lapply(univariate_results_list, function(x){
+#     x[!duplicated(x$logFC),]
+# }), enrich_test = "gsea", 
+#                            ontology = "BP", 
+#                            output_dir = "../SarsCoVPPIanalysis_new/Univariate_Results/", output_name = "results")
+# 
+# univariate_GO_test_results(univariate_results_list, enrich_test = "gsea", 
+#                            ontology = "BP", 
+#                            output_dir = "../SarsCoVPPIanalysis_new/Univariate_Results/", 
+#                            simplify = TRUE, output_name = "results_simplified")
+```
+
+```{r}
+# univariate_results_list <- readRDS("../SarsCoVPPIanalysis_new/Sars_CoV_full_model_lima.rds")
+# univariate_GO_test_results(lapply(univariate_results_list, function(x){
+#     x[!duplicated(x$logFC),]
+# }), enrich_test = "gsea", 
+#                            ontology = "CC", 
+#                            output_dir = "../SarsCoVPPIanalysis_new/Univariate_Results/", output_name = "results")
+# 
+# univariate_GO_test_results(univariate_results_list, enrich_test = "gsea", 
+#                            ontology = "CC", 
+#                            output_dir = "../SarsCoVPPIanalysis_new/Univariate_Results/", 
+#                            simplify = TRUE, output_name = "results_simplified")
+```
+
+```{r}
+# univariate_results_list <- readRDS("../SarsCoVPPIanalysis_new/Sars_CoV_full_model_lima.rds")
+# univariate_GO_test_results(lapply(univariate_results_list, function(x){
+#     x[!duplicated(x$logFC),]
+# }), enrich_test = "gsea", 
+#                            ontology = "MF", 
+#                            output_dir = "../SarsCoVPPIanalysis_new/Univariate_Results/", output_name = "results_2")
+# ```
+# ```{r}
+# univariate_GO_test_results(univariate_results_list, enrich_test = "gsea", 
+#                            ontology = "MF", 
+#                            output_dir = "../SarsCoVPPIanalysis_new/Univariate_Results/", 
+#                            simplify = TRUE, output_name = "results_simplified")
+```
+
+
+
+```{r}
+# res_1 <- "../SarsCoVPPIanalysis_new/Univariate_Results/Univariate_GSEA_results.xlsx"
+# res_2 <- "../SarsCoVPPIanalysis_new/Univariate_Results/Univariate_GSEA_results_2.xlsx"
+# 
+# pdf("DifferencesDuplicateGOs.pdf")
+# a <- lapply(names(univariate_results_list), function(x){
+#     res_dup <- openxlsx::read.xlsx(res_1, sheet = x)
+#     res_no_dup <- openxlsx::read.xlsx(res_2, sheet = x)
+#     plot_angle <- ifelse(length(res_no_dup$ID) > length(res_dup$ID), 180, 0)
+#     if(length(res_dup$ID) == 0 & length(res_dup$ID) == 0){return()}
+#     annotate_figure(as_ggplot(draw.pairwise.venn(area1 = length(res_dup$ID), 
+#                                                  area2 = length(res_no_dup$ID),
+#                        cross.area = length(intersect(res_dup$ID, res_no_dup$ID)),
+#                        ind = FALSE, category = c("Duplicated", "Non-duplicated"),
+#                        rotation.degree = plot_angle, col = c("Red", "Blue"))), top = x)
+# })
+# a
+# dev.off()
+```

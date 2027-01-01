@@ -1,0 +1,251 @@
+---
+title: "Network Distances Script"
+output: html_document
+date: "2023-01-11"
+params:
+    output_dir: ""
+    plot_output_dir: ""
+    prot_data: ""
+    db_id: ""
+    group_variable: "group"
+    contrast_list: ""
+    correlation_group_variable: ""
+    correlation_factor_id: ""
+    fcCalcFun: ""
+    nrep: 1000
+    max_dist: 6
+    random: TRUE
+    return_dt: TRUE
+    palette: TRUE
+    palette_name: "Dark2"
+    useGeometricMean: TRUE
+    isDataLog2: TRUE
+    customColors_fc: !r NA
+    customColors_corr: !r NA
+    customColors_eq_sign: !r NA
+    rand.seed: 123
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(patchwork)
+set.seed(params$rand.seed)
+    
+obj_dir <- paste0(params$output_dir, params$db_id, "_", params$correlation_factor_id,
+                "_correlation_distance_dt", params$nrep, ".rds")
+
+if(file.exists(obj_dir)){
+    corr_dt <- readRDS(obj_dir)
+    corr_plot <- list(corr_dt,
+                      ProteoNet:::.fc_distance_plot(mean_fc_dt = corr_dt, 
+                                                    random = params$random, 
+                                                    palette = params$palette,  
+                                                    max_dist = params$max_dist, 
+                                                    custom_colors = params$customColors_corr))
+} else{
+    corr_plot <- calc_fc_distance_plot(
+        object = params$prot_data, groupVariable = params$correlation_group_variable, 
+        contrasts = params$correlation_factor_id, random = params$random, 
+        nrep = params$nrep, return_dt = params$return_dt, 
+        distance_score = "correlation", palette = params$palette, 
+        isDataLog2 = params$isDataLog2, useGeometricMean = params$useGeometricMean, 
+        max_dist = params$max_dist, custom_colors = params$customColors_corr, 
+        fcCalcFun = "none")
+    
+    saveRDS(corr_plot[[1]], file = obj_dir)
+}
+corr_plot[[2]] <- corr_plot[[2]] + 
+    ylab("Mean absolute pearson correlation") + xlab("PPI Distance") +
+    theme(legend.title = element_blank())
+```
+
+```{r}
+plot_dt <- corr_plot[[1]]
+
+plot_dt_res <- lapply(seq_len(max(plot_dt$Distance)), function(dist_id){
+    plot_dist <- plot_dt[plot_dt$Distance == dist_id,]
+    rand_dt <- plot_dist$MeanAbsFCdifference[plot_dist$Type == "Random"]
+    exp_dt <- plot_dist$MeanAbsFCdifference[plot_dist$Type == "Experimental"]
+    sum_dt <- exp_dt < rand_dt
+
+    pnorm_val <- pnorm(q = exp_dt, mean = mean(rand_dt), sd = sd(rand_dt), lower.tail = FALSE)
+    
+    data.frame("Score" = "Correlation", "Contrast" = params$correlation_factor_id,
+            "Mean_Random" = mean(rand_dt), "SD_Random" = sd(rand_dt), "Experimental" = exp_dt,
+            "Distance" = dist_id, "Empirical P" = sum(sum_dt)/length(rand_dt), 
+            "Normal Distribution P" = pnorm_val)
+})
+plot_dt_res <- do.call(rbind, plot_dt_res)    
+plot_dt_res$Empirical_Signif <- NA
+plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P > 0.05] <- "ns"
+plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.05] <- "*"
+plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.01] <- "**"
+plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.001] <- "***"
+plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.0001] <- "****"
+
+corr_res_signif <- plot_dt_res
+```
+
+
+```{r}
+ctrs_plot_list <- list()
+ctrs_plot_data <- list()
+set.seed(params$rand.seed)
+for (contrast in params$contrast_list){
+    obj_dir <- paste0(params$output_dir, contrast, "fc_difference_results_dt_", params$nrep, ".rds")
+    
+    if(file.exists(obj_dir)){
+        ctrs_dt <- readRDS(obj_dir)
+        ctrs_plot <- list(ctrs_dt,
+                          ProteoNet:::.fc_distance_plot(mean_fc_dt = ctrs_dt, 
+                                                        random = params$random, 
+                                                        palette = params$palette, 
+                                                        max_dist = params$max_dist, 
+                                                        custom_colors = params$customColors_fc))
+    } else{
+        ctrs_plot <- calc_fc_distance_plot(
+            object = params$prot_data, groupVariable = params$group_variable, 
+            contrasts = contrast, random = params$random, 
+            nrep = params$nrep, return_dt = params$return_dt, 
+            distance_score = "fold change", palette = params$palette, 
+            fcCalcFun = params$fcCalcFun, isDataLog2 = params$isDataLog2, 
+            useGeometricMean = params$useGeometricMean, max_dist = params$max_dist, 
+            custom_colors = params$customColors_fc)
+        
+        saveRDS(ctrs_plot[[1]], obj_dir)
+    }
+    ctrs_plot[[2]] <- ctrs_plot[[2]] + ylab("Mean absolute fold-Change \n difference (log2)") + 
+        xlab("PPI Distance") + theme(legend.title = element_blank())
+    
+    ctrs_plot_list[[contrast]] <- ctrs_plot[[2]]
+    ctrs_plot_data[[contrast]] <- ctrs_plot[[1]]
+    
+}
+```
+
+```{r}
+fc_dif_res_signif <- lapply(names(ctrs_plot_data), function(ctrs_id){
+    plot_dt <- ctrs_plot_data[[ctrs_id]]
+
+    plot_dt_res <- lapply(seq_len(max(plot_dt$Distance)), function(dist_id){
+        plot_dist <- plot_dt[plot_dt$Distance == dist_id,]
+        rand_dt <- plot_dist$MeanAbsFCdifference[plot_dist$Type == "Random"]
+        exp_dt <- plot_dist$MeanAbsFCdifference[plot_dist$Type == "Experimental"]
+        sum_dt <- exp_dt < rand_dt
+    
+        pnorm_val <- pnorm(q = exp_dt, mean = mean(rand_dt), sd = sd(rand_dt), lower.tail = FALSE)
+        
+        data.frame("Score" = "FC difference", "Contrast" = ctrs_id, "Distance" = dist_id,
+                "Mean_Random" = mean(rand_dt), "SD_Random" = sd(rand_dt), "Experimental" = exp_dt,
+                "Empirical P" = sum(sum_dt)/length(rand_dt), "Normal Distribution P" = pnorm_val)
+    })
+    plot_dt_res <- do.call(rbind, plot_dt_res)    
+    plot_dt_res$Empirical_Signif <- NA
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P > 0.05] <- "ns"
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.05] <- "*"
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.01] <- "**"
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.001] <- "***"
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.0001] <- "****"
+    plot_dt_res
+})
+names(fc_dif_res_signif) <- names(ctrs_plot_data)
+```
+
+
+```{r}
+ctrs_plot_sign_list <- list()
+ctrs_plot_sign_data <- list()
+
+set.seed(params$rand.seed)
+for (contrast in params$contrast_list){
+    obj_dir <- paste0(params$output_dir, contrast, "_equal_sign_distance_results_", params$nrep, ".rds")
+    
+    if(file.exists(obj_dir)){
+        ctrs_dt <- readRDS(obj_dir)
+        ctrs_plot_sign <- list(ctrs_dt,
+                          ProteoNet:::.fc_distance_plot(mean_fc_dt = ctrs_dt, 
+                                                        random = params$random, 
+                                                        palette = params$palette, 
+                                                        max_dist = params$max_dist, 
+                                                        custom_colors = params$customColors_eq_sign))
+    } else{
+        ctrs_plot_sign <- calc_fc_distance_plot(
+            object = params$prot_data, groupVariable = params$group_variable, 
+            contrasts = contrast, random = params$random,
+            nrep = params$nrep, return_dt = params$return_dt, 
+            distance_score = "equal sign", palette = params$palette, 
+            fcCalcFun = params$fcCalcFun, isDataLog2 = params$isDataLog2, 
+            useGeometricMean = params$useGeometricMean, max_dist = params$max_dist, 
+            custom_colors = params$customColors_eq_sign)
+        
+        saveRDS(ctrs_plot_sign[[1]], obj_dir)
+    }
+    ctrs_plot_sign[[2]] <- ctrs_plot_sign[[2]] + ylab("Mean fold-change sign matches") + 
+        xlab("PPI Distance") + theme(legend.title = element_blank())
+    
+    ctrs_plot_sign_list[[contrast]] <- ctrs_plot_sign[[2]]
+    ctrs_plot_sign_data[[contrast]] <- ctrs_plot_sign[[1]]
+}
+```
+
+
+```{r}
+sign_res_signif <- lapply(names(ctrs_plot_sign_data), function(ctrs_id){
+    plot_dt <- ctrs_plot_sign_data[[ctrs_id]]
+
+    plot_dt_res <- lapply(seq_len(max(plot_dt$Distance)), function(dist_id){
+        plot_dist <- plot_dt[plot_dt$Distance == dist_id,]
+        rand_dt <- plot_dist$MeanAbsFCdifference[plot_dist$Type == "Random"]
+        exp_dt <- plot_dist$MeanAbsFCdifference[plot_dist$Type == "Experimental"]
+        sum_dt <- exp_dt < rand_dt
+    
+        pnorm_val <- pnorm(q = exp_dt, mean = mean(rand_dt), sd = sd(rand_dt), lower.tail = FALSE)
+        
+        data.frame("Score" = "Equal Sign", "Contrast" = ctrs_id, "Distance" = dist_id, 
+                   "Mean_Random" = mean(rand_dt), "SD_Random" = sd(rand_dt), "Experimental" = exp_dt, 
+                "Empirical P" = sum(sum_dt)/length(rand_dt), "Normal Distribution P" = pnorm_val)
+    })
+    plot_dt_res <- do.call(rbind, plot_dt_res)    
+    plot_dt_res$Empirical_Signif <- NA
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P > 0.05] <- "ns"
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.05] <- "*"
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.01] <- "**"
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.001] <- "***"
+    plot_dt_res$Empirical_Signif[plot_dt_res$Empirical.P <= 0.0001] <- "****"
+    plot_dt_res
+})
+names(sign_res_signif) <- names(ctrs_plot_sign_data)
+```
+
+
+```{r}
+lapply(seq_along(ctrs_plot_sign_list), function(contrast_id){
+    file_name <- paste0(params$plot_output_dir, params$db_id, "_", names(ctrs_plot_sign_list)[contrast_id], "_scores.svg")
+    p_merge <- ctrs_plot_list[[contrast_id]] + ctrs_plot_sign_list[[contrast_id]] + corr_plot[[2]] +
+        plot_layout(guides = "collect") + ggtitle(params$db_id)
+    ggsave(file_name, p_merge, width = 12, height = 3, fix_text_size = FALSE)
+})
+
+# ggsave(paste0(params$plot_output_dir, params$db_id, "_corr_scores.svg"), 
+#        corr_plot[[2]], width = 4, height = 4, fix_text_size = FALSE)
+```
+
+```{r}
+library(openxlsx)
+wb_res <- openxlsx::createWorkbook()
+merged_res <- lapply(names(fc_dif_res_signif), function(ctrs_id){
+    rbind(fc_dif_res_signif[[ctrs_id]], 
+          sign_res_signif[[ctrs_id]],
+          corr_res_signif)
+    # sheet_name <- make.names(ctrs_id)
+    #                  
+    # addWorksheet(wb = wb_res, sheetName = sheet_name)
+    # openxlsx::writeData(wb = wb_res, sheet = sheet_name, x = merged_res)
+})
+names(merged_res) <- names(fc_dif_res_signif)
+saveRDS(object = merged_res, file = paste0(params$output_dir, "merged_signif_results_calu.rds"))
+```
+

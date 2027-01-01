@@ -1,0 +1,297 @@
+---
+title: "Compare_ppi_db"
+author: "Jordi Rofes Herrera"
+date: '2022-08-01'
+output: html_document
+params:
+    input_dir: "D:/PPI_network_analysis/SarsCoVPPIanalysis/"
+    db_dir: "D:/PPI_network_analysis/Processed_DBs/"
+    output_dir: "D:/PPI_network_analysis/CompareDBs/SARS_CoV2/"
+    plot_output_dir: "D:/PPI_network_analysis/Paper_Figures/"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+```
+
+```{r}
+library(ProteoNet)
+library(igraph)
+library(ggplot2)
+library(RColorBrewer)
+library(SummarizedExperiment)
+library(knitr)
+```
+
+## Sars CoV data loading
+
+```{r, results='hide'}
+if(!dir.exists(params$output_dir)){dir.create(params$output_dir)}
+
+prot_db_dir <- list.files(params$db_dir, full.names = TRUE, pattern = ".txt|.tsv")
+
+db_names <- gsub("\\.txt|\\.tsv", "", basename(prot_db_dir))
+
+names(prot_db_dir) <- db_names
+
+
+prot_dt <- readRDS("../SARS_CoV_PPI_Analysis/Sars_CoV_exp_merged_dt.rds")
+
+proteoNet_obj <- createProteoNetExp(exp_assay = prot_dt, uniprotCol = "rownames")
+
+
+db_info_list <- c("HI-II-14 Interactome Database",
+                  "HI-Union Interactome Database",
+                  "HuRI Interactome Database",
+                  "Unfiltered IntAct v2.0",
+                  "IntAct v2.0 Score >50",
+                  "IntAct v2.0 Score >70",
+                  "BioGrid 5.0.259",
+                  "String Human Combined Score >400",
+                  "String Human Combined Score >700",
+                  "String Human Combined Score >900",
+                  "Patrick Proteome Database")
+names(db_info_list) <- db_names
+
+# for(db_id in db_names){
+#     prot_db <- read.table(prot_db_dir[db_id], header = FALSE, sep = "\t")
+#     ppi <- setPPIdb(proteoNet_obj, PPIgraph = prot_db, 
+#             databaseInfo = db_info_list[db_id], keep_largest = TRUE)
+# }
+proteoNet_obj <- lapply(db_names, function(db_id){
+    prot_db <- read.table(prot_db_dir[db_id], header = FALSE, sep = "\t")
+    print(db_id)
+    print(nrow(prot_db))
+    db_graph <- igraph::graph_from_edgelist(as.matrix(prot_db), directed = FALSE)
+    print(length(E(db_graph)))
+    fildt_db <- igraph::simplify(db_graph, remove.loops = FALSE)
+    print(length(E(fildt_db)))
+    return(fildt_db)
+})
+names(proteoNet_obj) <- db_names
+
+proteoNet_obj <- lapply(db_names, function(db_id){
+    prot_db <- read.table(prot_db_dir[db_id], header = FALSE, sep = "\t")
+    setPPIdb(proteoNet_obj, PPIgraph = prot_db, 
+            databaseInfo = db_info_list[db_id], keep_largest = TRUE)
+})
+names(proteoNet_obj) <-db_names
+
+sapply(proteoNet_obj, function(x){length(E(PPIgraph(x)))})
+sapply(proteoNet_obj, function(x){length(V(PPIgraph(x)))})
+
+coverage_dt <- as.data.frame(sapply(proteoNet_obj, PPIcoverage))
+colnames(coverage_dt) <- names(proteoNet_obj)
+```
+
+```{r}
+lapply(names(coverage_dt), function(db_id){
+    
+    db_coverage <- coverage_dt[db_id]
+    
+    svg(paste0("../Paper_Figures/Figure_X_coverage_pie_", db_id, ".svg"))
+    pie_dt <- data.frame("var_id" = db_id, 
+                        "values" = c(db_coverage[2,], 
+                                    db_coverage[1,] - db_coverage[2,]),
+                        "Covered" = c("Covered", "Not covered"))
+    
+    p <- ggplot(pie_dt, aes(x="", y= values, fill=Covered)) +
+        geom_bar(stat="identity", width=1, color="white") +
+        coord_polar("y", start=0) + theme_void() +
+        scale_fill_manual(values = c("Covered" = "blue4",
+                                     "Not covered" = "white"))
+    print(p)
+    dev.off()
+    return(NULL)
+})
+```
+
+
+```{r, results='hide'}
+fc_data <- rowData(proteoNet_obj[[1]])
+fc_columns <- colnames(fc_data)[grepl("\\.logFC", colnames(fc_data))]
+
+fc_columns[1]
+
+custom_colors <- RColorBrewer::brewer.pal(n = 3, name = "Dark2")
+```
+
+```{r, results='hide'}
+lapply(seq_along(proteoNet_obj), function(prot_db_id){
+    options(knitr.duplicate.label = "allow")
+    db_output_dir <- paste0(params$output_dir, names(proteoNet_obj)[prot_db_id], "/")
+    if(!dir.exists(db_output_dir)){dir.create(db_output_dir)}
+    
+    ppi_obj <- proteoNet_obj[[prot_db_id]]
+    
+    rmarkdown::render(input = "../Scripts_Paper/Network_Distances_Script.Rmd", 
+                  output_file = paste0(db_output_dir, "results_code.html"), params = list(
+                        plot_output_dir = params$plot_output_dir,
+                        output_dir = db_output_dir,
+                        prot_data = ppi_obj,
+                        db_id = names(proteoNet_obj)[prot_db_id],
+                        group_variable = "group",
+                        contrast_list = fc_columns[1],
+                        correlation_group_variable = "cell_line",
+                        correlation_factor_id = "Vero",
+                        fcCalcFun = "none",
+                        nrep = 1000,
+                        max_dist = 5,
+                        random = TRUE,
+                        return_dt = TRUE,
+                        palette = FALSE,
+                        useGeometricMean = TRUE,
+                        isDataLog2 = TRUE,
+                        customColors_fc = custom_colors[1],
+                        customColors_eq_sign = custom_colors[2],
+                        customColors_corr = custom_colors[3]))
+    
+    # list("distance plots" = list("Correlation" = corr_plot, 
+    #                             "FC difference" = ctrs_plot_list, 
+    #                             "Equal Sign" = ctrs_plot_sign_list), 
+    #      "coverage" = PPIcoverage(proteoNet_obj))
+})
+
+# template <- c(
+#         "### `r names(results_list)[{{i}}]` \n",
+#         "```{r ch{{i}}, echo = FALSE}\n",
+#         "results_list[[1]][[{{i}}]][[2]]\n",
+#         "```\n",
+#         "\n"
+#     )
+# tables_dt <- lapply(seq_along(results_list), function(i){
+#     knit_expand(text = template)
+# })
+```
+
+```{r}
+db_res_list <- lapply(db_names, function(db_id){
+    merged_dt <- readRDS(paste0(params$output_dir, db_id, 
+                                "/merged_signif_results.rds"))
+    merged_dt[[1]]
+})
+names(db_res_list) <- db_names
+```
+
+```{r}
+db_id_readable <- c("HI-II-14", "HI-Union", "HuRI", "IntAct00", "IntAct50", "IntAct70", "BioGrid", "STRING400", "STRING700", "STRING900", "Interactome3D")
+names(db_id_readable) <- names(db_res_list)
+library(openxlsx)
+wb_res <- openxlsx::createWorkbook()
+lapply(names(db_res_list), function(db_id){
+    db_id_read <- db_id_readable[db_id]
+    sheet_name <- stringr::str_trunc(make.names(db_id_read), width = 31)
+    addWorksheet(wb = wb_res, sheetName = sheet_name)
+    openxlsx::writeData(wb = wb_res, sheet = sheet_name, 
+                        x = db_res_list[[db_id]])
+})
+saveWorkbook(wb_res, "../Paper_Figures/Supplementary_Files/Supplementary_File_X_Distance_Sig_Data.xlsx", overwrite = TRUE)
+```
+
+## Calu example
+
+```{r, results='hide'}
+lapply(seq_along(proteoNet_obj), function(prot_db_id){
+    options(knitr.duplicate.label = "allow")
+    db_output_dir <- paste0(params$output_dir, names(proteoNet_obj)[prot_db_id], "/")
+    if(!dir.exists(db_output_dir)){dir.create(db_output_dir)}
+    
+    ppi_obj <- proteoNet_obj[[prot_db_id]]
+    
+    rmarkdown::render(input = "../Scripts_Paper/Network_Distances_Script.Rmd", 
+                  output_file = paste0(db_output_dir, "results_code.html"), params = list(
+                        plot_output_dir = params$plot_output_dir,
+                        output_dir = db_output_dir,
+                        prot_data = ppi_obj,
+                        db_id = names(proteoNet_obj)[prot_db_id],
+                        group_variable = "group",
+                        contrast_list = fc_columns[4],
+                        correlation_group_variable = "cell_line",
+                        correlation_factor_id = "Calu",
+                        fcCalcFun = "none",
+                        nrep = 1000,
+                        max_dist = 5,
+                        random = TRUE,
+                        return_dt = TRUE,
+                        palette = FALSE,
+                        useGeometricMean = TRUE,
+                        isDataLog2 = TRUE,
+                        customColors_fc = custom_colors[1],
+                        customColors_eq_sign = custom_colors[2],
+                        customColors_corr = custom_colors[3]))
+})
+
+```
+
+```{r}
+db_res_list <- lapply(db_names, function(db_id){
+    merged_dt <- readRDS(paste0(params$output_dir, db_id, 
+                                "/merged_signif_results_calu.rds"))
+    merged_dt[[1]]
+})
+names(db_res_list) <- db_names
+```
+
+```{r}
+db_id_readable <- c("HI-II-14", "HI-Union", "HuRI", "IntAct00", "IntAct50", "IntAct70", "BioGrid", "STRING400", "STRING700", "STRING900", "Interactome3D")
+names(db_id_readable) <- names(db_res_list)
+library(openxlsx)
+wb_res <- openxlsx::createWorkbook()
+lapply(names(db_res_list), function(db_id){
+    db_id_read <- db_id_readable[db_id]
+    sheet_name <- stringr::str_trunc(make.names(db_id_read), width = 31)
+    addWorksheet(wb = wb_res, sheetName = sheet_name)
+    openxlsx::writeData(wb = wb_res, sheet = sheet_name, 
+                        x = db_res_list[[db_id]])
+})
+saveWorkbook(wb_res, "../Paper_Figures/Supplementary_Files/Supplementary_File_X_Distance_Sig_Data_Calu.xlsx", overwrite = TRUE)
+```
+
+### Comparing databases {.tabset}
+
+
+
+```{r name35, results = 'asis'}
+for(i in seq_along(results_list)){ 
+    cat("####", names(results_list)[i], " {.tabset} \n");
+    cat("Database coverage:", results_list[[i]][[2]], "\n")
+    cat("\n")
+    for(z in seq_along(results_list[[i]][[1]])){
+    
+        distance_plot_data <- results_list[[i]][[1]][[z]]
+        cat("#####", names(results_list[[i]][[1]])[[z]], " \n")
+        cat("\n")
+        knit_print(distance_plot_data[[2]])
+        cat("\n")
+        p_val <- sapply(unique(distance_plot_data[[1]]$Distance), function(distance_to_test){
+            exp_dt <- subset(distance_plot_data[[1]], Distance == distance_to_test & Type == "Experimental")
+            random_dt <- subset(distance_plot_data[[1]], Distance == distance_to_test & Type == "Random")
+            
+            test_res <- exp_dt$MeanAbsFCdifference < random_dt$MeanAbsFCdifference
+            test_pval <- sum(test_res)/length(test_res)
+            round(min(test_pval, 1 - test_pval)*2, 4)
+        })
+        names(p_val) <- paste0("Distance ", unique(distance_plot_data[[1]]$Distance))
+        cat("\n")
+        cat("Significance p-values:", "\n")
+        print(kable(t(as.matrix(p_val))))
+        cat("\n")
+    }
+}
+```
+
+### Comparing databases coverage 
+
+```{r}
+db_list <- c("HI-union", "IntAct_50_DB", "parsed_string_human_700", 
+            "parsed_string_human_physical_700", "ppidb_2016_06_reference_proteome")
+results_list_filtered <- results_list[db_list]
+db_coverage_list <- as.data.frame(lapply(results_list_filtered, function(db){
+    as.numeric(strsplit(db$coverage, split = "%")[[1]][1])
+}))
+to_ggplot <- as.data.frame(t(db_coverage_list))
+to_ggplot$db <- rownames(to_ggplot)
+
+ggplot(to_ggplot) + geom_col(aes(db, V1, fill = db)) + xlab("Database") + ylab("Coverage (%)") + theme_minimal() + theme(axis.text.x = element_text(angle = 90), legend.position = "none") 
+```
+

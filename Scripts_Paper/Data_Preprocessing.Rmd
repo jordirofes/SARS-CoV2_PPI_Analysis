@@ -1,0 +1,289 @@
+---
+title: "Sars_CoV_Preprocessing"
+output: html_document
+date: "2022-09-27"
+params:
+    input_dir: "../SARS_CoV_PPI_Analysis/"
+    output_dir: "../SARS_CoV_PPI_Analysis/"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Loading the data
+
+```{r}
+library(openxlsx)
+library(sva)
+library(limma)
+library(org.Hs.eg.db)
+sars_metadata <- read.csv(paste0(params$input_dir, "Sars_CoV_metadata.csv"), stringsAsFactors = TRUE)
+
+sars_data <- read.xlsx(paste0(params$input_dir,"Proteins_ContRemoved_ProteinGrouping.xlsx"))
+
+sars_metadata$sample_names <- paste(sars_metadata$group, c(1,2,3), sep = "_")
+
+colnames(sars_data)[3:28] <- sars_metadata$sample_names
+rownames(sars_data) <- sars_data$Accession
+#write.csv(sars_data, file = "./sars_data.csv", row.names = FALSE)
+```
+
+## Data imputation and normalization
+
+```{r}
+sars_numeric_data <- sars_data[, 3:28]
+
+sars_numeric_data[sars_numeric_data == 0] <- NA
+
+sars_log_data <- log2(sars_numeric_data)
+
+sars_log_data <- sars_log_data[,sars_metadata$group != "POOLs"]
+sars_metadata <- sars_metadata[sars_metadata$group != "POOLs",]
+
+na_prot <- apply(sars_log_data, 1, function(x) length(is.na(x)[is.na(x) == TRUE]))
+sars_log_data <- sars_log_data[na_prot == 0,]
+
+sars_norm_data <- ComBat(sars_log_data, batch = sars_metadata$batch)
+medians <- apply(sars_norm_data, 2, median, na.rm = TRUE)
+median.all <- median(as.matrix(sars_norm_data), na.rm = TRUE)
+
+sars_norm_data <- as.data.frame(t(t(sars_norm_data) - medians) + median.all)
+
+boxplot(sars_norm_data, las = 2)
+```
+
+
+## Data filtering
+
+```{r}
+unis_split <- lapply(rownames(sars_norm_data), function(x){
+    unlist(strsplit(x, split = "; "))
+    # gsub(pattern = "\\|.*", replacement = "", x = unis_2)
+})
+unis_found <- lapply(seq_along(unis_split), function(uni_id){
+    uni_split <- unis_split[[uni_id]]
+    
+    any_human <- grepl(pattern = "HUMAN", x = uni_split)
+    
+    human_uniprot_ids <- sapply(uni_split[any_human], function(x){
+        paste(sapply(strsplit(x, "\\|"), function(y){y[[1]]}), collapse = "_")
+    })
+    
+    other_uniprot_ids <- sapply(uni_split[!any_human], function(x){
+        paste(sapply(strsplit(x, "\\|"), function(y){y[[1]]}), collapse = "_")
+    })
+
+    uniprot_sp <- sapply(uni_split, function(x){
+        paste0(sapply(strsplit(x, "\\|"), function(y){
+            strsplit(y[2], "_")[[1]][2]
+        }), collapse = "_")
+    })
+    
+    data.frame("id" = paste0("PROT", uni_id),
+                "uniprot_human" = paste(uni_split[any_human], collapse = ";"), 
+                "other_uniprots" = paste(uni_split[!any_human], collapse = ";"), 
+                "human_uniprot_ids" = paste(human_uniprot_ids, collapse = "_"),
+                "other_uniprot_ids" = paste(other_uniprot_ids, collapse = "_"),
+                "uniprot_sp_ids" = paste0(uniprot_sp, collapse = "_"))
+})
+unis_found <- do.call(rbind, unis_found)
+
+uni_table <- table(ifelse(unis_found$uniprot_human != "-", TRUE, FALSE))
+uni_table[2]/sum(uni_table)
+
+# 92.21% of proteins are human or have a human homolog / Only 680 proteins are only from primates
+
+# sars_norm_data <- sars_norm_data[unis_found$id,]
+
+unis_found[unis_found == ""] <- NA
+
+unis_found$old_id <- rownames(sars_norm_data)
+
+unis_found$has_human_uniprot <- !is.na(unis_found$human_uniprot_ids)
+unis_found$has_sars_uniprot <- grepl("SARS", unis_found$uniprot_sp_ids)
+unis_found$has_other_sp_uniprot <- !is.na(unis_found$other_uniprot_ids)
+
+unis_found$row_id <- unis_found$human_uniprot_ids
+unis_found$row_id[is.na(unis_found$human_uniprot_ids)] <- unis_found$other_uniprot_ids[is.na(unis_found$human_uniprot_ids)]
+
+unis_found$merged_uniprot_ids <- unis_found$human_uniprot_ids
+
+unis_found$merged_uniprot_ids[!unis_found$has_human_uniprot] <- unis_found$other_uniprot_ids[!unis_found$has_human_uniprot]
+
+unis_found$merged_uniprot_ids[unis_found$has_other_sp_uniprot & unis_found$has_human_uniprot] <- paste(unis_found$merged_uniprot_ids[unis_found$has_other_sp_uniprot & unis_found$has_human_uniprot], unis_found$other_uniprot_ids[unis_found$has_other_sp_uniprot & unis_found$has_human_uniprot], sep = "_")
+
+rownames(unis_found) <- unis_found$row_id
+
+any(duplicated(unis_found$row_id))
+library(SummarizedExperiment)
+
+rownames(sars_norm_data) <- rownames(unis_found)
+rownames(sars_metadata) <- colnames(sars_norm_data)
+
+sars_summarized_exp <- SummarizedExperiment(rowData = unis_found, 
+                    assays = sars_norm_data, 
+                    colData = droplevels(sars_metadata))
+
+human_uniprot_ids <- unlist(strsplit(rowData(sars_summarized_exp)$human_uniprot_ids, "_"))
+annotation_dt <- AnnotationDbi::select(x = org.Hs.eg.db, keys = human_uniprot_ids, 
+                        columns = c("ENSEMBL", "ENTREZID"), keytype = "UNIPROT")
+
+merge_annotation_dt <- lapply(strsplit(rowData(sars_summarized_exp)$human_uniprot_ids, "_"), function(uniprot_ids){
+    data.frame("ENSEMBL" = paste(unique(annotation_dt$ENSEMBL[annotation_dt$UNIPROT %in% 
+                                                        uniprot_ids]), collapse = "_"),
+               "ENTREZID" = paste(unique(annotation_dt$ENTREZID[annotation_dt$UNIPROT %in% 
+                                                            uniprot_ids]), collapse = "_"))
+})
+merge_annotation_dt <- do.call(rbind, merge_annotation_dt)
+merge_annotation_dt[merge_annotation_dt == ""] <- NA
+
+rowData(sars_summarized_exp) <- cbind(rowData(sars_summarized_exp), merge_annotation_dt)
+
+rownames(sars_summarized_exp) <- sapply(strsplit(rownames(sars_summarized_exp), split = "_"), function(x){x[1]})
+
+# 
+# uniprot_data <- data.frame("uniprots" = gsub(pattern = "\\|.*", replacement = "",
+#                              x = unis_found$uniprot_human[unis_found$uniprot_human != "-"]))
+# found_num_dt <- lapply(uniprot_data$uniprots, function(x){
+#     sars_norm_data[grep(x, rownames(sars_norm_data)),]
+# })
+# found_num_dt <- do.call(rbind, found_num_dt)
+# rownames(found_num_dt) <- uniprot_data$uniprots
+#write.csv(found_num_dt, paste0(params$output_dir,"sars_data_human.csv"))
+
+saveRDS(sars_summarized_exp, "../SARS_CoV_PPI_Analysis/Sars_CoV_exp.rds")
+```
+
+## Full model test
+
+```{r}
+
+# Contrasts of each values
+# infectedV -> Calu_V_24 - Calu_NV_24
+# time48 -> Calu_NV_48 - Calu_NV_24
+# cell_lineVero -> Vero_NV_24 - Calu_NV_24
+# infectedV:time48 -> (Calu_V_48 - Calu_V_24) - (Calu_NV_48 - Calu_NV_24) 
+# time48:cell_lineVero -> (Vero_NV_48 - Vero_NV_24) - (Calu_NV_48 - Calu_NV_24)
+# infectedV:cell_lineVero -> (Vero_V_24 - Vero_NV_24) - (Calu_V_24 - Calu_NV_24)
+
+# infectedV:cell_lineVero:time48 -> 
+# (Vero_V_48 - Vero_NV_48) - (Calu_NV_48 - Calu_NV_24)
+# (Vero_NV_48 - Vero_NV_24) - (Calu_NV_48 - Calu_NV_24)
+
+
+```
+
+
+```{r}
+library(limma)
+full_model_mat <- model.matrix(~ infected + time + cell_line + infected:time + time:cell_line + infected:cell_line + cell_line:infected:time, 
+                               data = colData(sars_summarized_exp))
+dt_fit <- lmFit(assay(sars_summarized_exp), design = full_model_mat)
+dt_fit
+
+estimates_bayes <- eBayes(dt_fit)
+
+full_results <- lapply(colnames(estimates_bayes)[2:8], function(coef_id){
+    topTable(estimates_bayes, coef = coef_id, 
+                        adjust.method = "fdr", number = Inf, sort.by = "none")
+})
+names(full_results) <- colnames(estimates_bayes)[2:8]
+
+sapply(full_results, function(x){sum(x$adj.P.Val <= 0.05)})
+
+
+sars_model_test <- sars_summarized_exp
+
+
+
+rowData(sars_model_test) <- cbind(rowData(sars_model_test), full_results)
+
+# saveRDS(sars_model_test, "../SARS_CoV_PPI_Analysis/Sars_CoV_exp_full_model_dt.rds")
+```
+
+```{r}
+# Interpretations
+# The infection almost doesn't affect Calu, just a bit at 48 hours
+# Time and cell line define most of the differences
+#
+```
+
+
+## Data split Calu/Vero models
+
+```{r}
+calu_exp <- sars_summarized_exp[,sars_summarized_exp$cell_line == "Calu"]
+vero_exp <- sars_summarized_exp[,sars_summarized_exp$cell_line == "Vero"]
+
+```
+
+
+## Partial model test
+
+### Calu Model
+```{r}
+library(limma)
+calu_model_mat <- model.matrix(~ infected + time  + infected:time, 
+                               data = colData(calu_exp))
+dt_fit <- lmFit(assay(calu_exp), design = calu_model_mat)
+
+estimates_bayes <- eBayes(dt_fit)
+
+calu_results <- lapply(colnames(estimates_bayes)[-1], function(coef_id){
+    topTable(estimates_bayes, coef = coef_id, 
+                        adjust.method = "fdr", number = Inf, sort.by = "none")
+})
+names(calu_results) <- colnames(estimates_bayes)[-1]
+
+sapply(calu_results, function(x){sum(x$adj.P.Val <= 0.05)})
+
+calu_results <- do.call(cbind, calu_results)
+
+colnames(calu_results) <- paste0("calu.", colnames(calu_results))
+
+rowData(calu_exp) <- cbind(rowData(calu_exp), calu_results)
+```
+
+
+### Vero Model
+```{r}
+library(limma)
+vero_model_mat <- model.matrix(~ infected + time  + infected:time, 
+                               data = colData(vero_exp))
+dt_fit <- lmFit(assay(vero_exp), design = vero_model_mat)
+
+estimates_bayes <- eBayes(dt_fit)
+
+vero_results <- lapply(colnames(estimates_bayes)[-1], function(coef_id){
+    topTable(estimates_bayes, coef = coef_id, 
+                        adjust.method = "fdr", number = Inf, sort.by = "none")
+})
+names(vero_results) <- colnames(estimates_bayes)[-1]
+
+sapply(vero_results, function(x){sum(x$adj.P.Val <= 0.05)})
+vero_results <- do.call(cbind, vero_results)
+
+colnames(vero_results) <- paste0("vero.", colnames(vero_results))
+rowData(vero_exp) <- cbind(rowData(vero_exp), vero_results)
+
+```
+
+```{r}
+
+saveRDS(list("veroE6" = vero_exp, 
+             "calu4" = calu_exp), 
+        "../SARS_CoV_PPI_Analysis/Sars_CoV_exp_list.rds")
+
+merged_dt <- cbind(vero_exp, calu_exp)
+
+saveRDS(merged_dt, 
+        "../SARS_CoV_PPI_Analysis/Sars_CoV_exp_merged_dt.rds")
+
+```
+
+```{r}
+table(nchar(rownames(assay(merged_dt))))
+write.csv(assay(merged_dt), file = "../SARS_CoV_PPI_Analysis/sars_data_proc.csv", 
+          row.names = TRUE)
+```

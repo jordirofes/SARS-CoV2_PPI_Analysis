@@ -1,0 +1,228 @@
+---
+title: "Parse String database"
+author: "Jordi Rofes Herrera"
+date: "16/12/2021"
+output: html_document
+params:
+    database_path: "./9606.protein.links.detailed.v12.0.txt"
+    detected_proteins: ""
+    database_protein_info_path: "./9606.protein.info.v12.0.txt"
+    database_string_ids_to_unis: "./idmapping_2026_07_07.tsv"
+    output_file: "../../Processed_DBs/parsed_string_human_900_v120.txt"
+    combined_score_min: 900
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(readr)
+library(AnnotationDbi)
+database <- read.table(params$database_path, header = TRUE, sep = " ")
+# Misses some lines by adding them inside another protein D:
+# protein_info_db <- read.table("./STRING_DATABASE/9606.protein.info.v11.5.txt", header = FALSE, sep = "\t")
+database_info <- read_delim(params$database_protein_info_path, 
+            delim = "\t", escape_double = FALSE, 
+            trim_ws = TRUE)
+colnames(database_info) <- c("protein_id", "preferred_name", "protein_size", "annotation")
+database <- database[database$combined_score > params$combined_score_min,]
+
+# write.table(database_info$protein_id,
+#               file = "./prot_ids2.txt", sep = "\t", quote = FALSE, row.names = FALSE, eol = "\t", col.names = FALSE)
+```
+
+```{r}
+uniprot_dt <- read.csv(params$database_string_ids_to_unis, header = TRUE, sep = "\t")
+
+db_found_info <- lapply(database_info$protein_id, function(prot_name){
+    found_uni <- uniprot_dt$Entry[uniprot_dt$From == prot_name]
+    if(identical(found_uni, character(0))){
+        return(NA)
+    } else{
+        return(paste(found_uni, collapse = ";"))
+    }
+})
+names(db_found_info) <- database_info$protein_id
+
+# Number of proteins without Uniprot identifier
+length(which(is.na(db_found_info)))
+
+
+
+missing_ids <- names(db_found_info)[is.na(db_found_info)]
+missing_ids_names <- database_info$preferred_name[database_info$protein_id %in% missing_ids]
+# write.table(missing_ids,
+#             file = "./prot_ids_missing.txt", sep = "\t", quote = FALSE, 
+#             row.names = FALSE, eol = "\t", col.names = FALSE)
+```
+
+```{r}
+
+# uniprot_mapping <- readLines("./HUMAN_9606_idmapping.dat")
+# 
+# uniprot_mapping <- strsplit(uniprot_mapping, split = "\t")
+# uniprot_mapping <- do.call(rbind, uniprot_mapping)
+# saveRDS(uniprot_mapping, "../Uniprot_mapping_proc.rds")
+
+uniprot_mapping <- as.data.frame(readRDS("../Uniprot_mapping_proc.rds"))
+
+uniprot_mapping$V1 <- gsub("-.*", "", uniprot_mapping$V1)
+uniprot_mapping$V3 <- gsub("\\..*", "", uniprot_mapping$V3)
+
+uniprot_mapping_filt <- uniprot_mapping[uniprot_mapping$V3 %in% missing_ids_names,]
+
+found_info <- lapply(missing_ids_names, function(x){
+    found_ids <- unique(uniprot_mapping_filt$V1[uniprot_mapping_filt$V3 == x])
+    found_ids <- found_ids[found_ids != ""]
+    if(length(found_ids) == 0){return(NA)}
+    
+    keep_uni <- nchar(found_ids) == 6
+    if(any(keep_uni)){
+        return(paste0(found_ids[keep_uni], collapse = ";"))
+    } else{
+        return(paste0(found_ids, collapse = ";"))
+    }
+})
+
+id_2_pref_name <- database_info$protein_id
+names(id_2_pref_name) <- database_info$preferred_name
+
+names(found_info) <- id_2_pref_name[missing_ids_names]
+
+
+missing_ids_names[is.na(found_info)]
+
+```
+
+
+```{r}
+db_found_info <- db_found_info[!is.na(db_found_info)]
+
+db_found_info_all <- c(db_found_info, found_info)
+
+db_found_info_vect <- unlist(db_found_info_all)
+
+all(names(db_found_info_vect) == names(db_found_info_all))
+```
+
+
+```{r}
+# gene_names_match <- read.table("../STRING_DATABASE/idmapping_2026_07_07_gene_names.tsv", header = TRUE, sep = "\t")
+# ensp_names_match <- read.table("../STRING_DATABASE/idmapping_2026_07_07_ensp_missing.tsv", header = TRUE, sep = "\t")
+# uni_id_names_match <- read.table("../STRING_DATABASE/idmapping_2026_07_07_uni_ids.tsv", header = TRUE, sep = "\t")
+# 
+# id_2_name <- database_info$protein_id
+# names(id_2_name) <- database_info$preferred_name
+# 
+# gene_names_match$string_id <- id_2_name[gene_names_match$From]
+# gene_names_found <- lapply(unique(gene_names_match$string_id), function(x){
+#     found <- gene_names_match$string_id == x
+#     if(length(found) > 1){
+#         found_entries <- gene_names_match[found,]
+#         reviewed <- found_entries$Reviewed == "reviewed"
+#         if(any(reviewed)){
+#             return(paste(found_entries$Entry[reviewed], collapse = ";"))
+#         } else{
+#             return(found_entries$Entry)
+#         }
+#         
+#     } else{
+#         return(paste(gene_names_match$Entry[found], collapse = ";"))  
+#     }
+# })
+# names(gene_names_found) <- unique(gene_names_match$string_id)
+# 
+# ensp_names_match$string_id <- id_2_name[ensp_names_match$From]
+# ensp_names_found <- lapply(unique(ensp_names_match$string_id), function(x){
+#     found <- ensp_names_match$string_id == x
+#     if(length(found) > 1){
+#         found_entries <- ensp_names_match[found,]
+#         reviewed <- found_entries$Reviewed == "reviewed"
+#         if(any(reviewed)){
+#             return(paste(found_entries$Entry[reviewed], collapse = ";"))
+#         } else{
+#             return(found_entries$Entry)
+#         }
+#         
+#     } else{
+#         return(ensp_names_match$Entry[found])  
+#     }
+# })
+# names(ensp_names_found) <- unique(ensp_names_match$string_id)
+# 
+# 
+# uni_id_names_match$string_id <- id_2_name[uni_id_names_match$From]
+# uni_id_names_found <- lapply(unique(uni_id_names_match$string_id), function(x){
+#     found <- uni_id_names_match$string_id == x
+#     if(length(found) > 1){
+#         found_entries <- uni_id_names_match[found,]
+#         reviewed <- found_entries$Reviewed == "reviewed"
+#         if(any(reviewed)){
+#             return(paste(found_entries$Entry[reviewed], collapse = ";"))
+#         } else{
+#             return(found_entries$Entry)
+#         }
+#         
+#     } else{
+#         return(uni_id_names_match$Entry[found])  
+#     }
+# })
+# names(uni_id_names_found) <- unique(uni_id_names_match$string_id)
+# 
+# 
+# missing_string_ids <- id_2_name[missing_ids]
+# 
+# missing_ids[!missing_string_ids %in% names(ensp_names_found) & 
+#                 !missing_string_ids %in% names(gene_names_found) &
+#                 !missing_string_ids %in% names(uni_id_names_found)]
+
+
+# db_found_info <- db_found_info[!is.na(db_found_info)]
+# 
+# db_found_info_all <- c(db_found_info, gene_names_found, ensp_names_found)
+```
+
+
+
+```{r}
+prot_dt <- database[,c("protein1", "protein2")]
+rm(database)
+
+found_prot_db <- function(prot_dt, detected_proteins, prot_id_to_uni){
+    prot1 <- prot_id_to_uni[prot_dt$protein1]
+    prot2 <- prot_id_to_uni[prot_dt$protein2]
+    database_found_links <- data.frame("protein1" = prot1, "protein2" = prot2, 
+                                       stringsAsFactors = FALSE)
+    
+    found_ids <- !apply(database_found_links, 1, function(x){return(any(is.na(x)))})
+    database_found_links <- database_found_links[found_ids,]
+
+    database_found_links <- apply(database_found_links, 1 , function(prot_link){
+        expand.grid(strsplit(prot_link, ";"))
+    })
+    database_found_links <- data.table::rbindlist(database_found_links)
+    
+    if(!is.na(detected_proteins) & length(detected_proteins) > 1){
+        db_levels1 <- levels(database_found_links$prot1)
+        levels(database_found_links$prot1) <- ifelse(db_levels1 %in% detected_proteins, 
+                                                     db_levels1, NA)
+        db_levels2 <- levels(database_found_links$prot2)
+        levels(database_found_links$prot2) <- ifelse(db_levels2 %in% detected_proteins, 
+                                                     db_levels2, NA)
+    }
+    database_found_links
+}
+detected_proteins <- NA
+
+database_found_links <- found_prot_db(prot_dt = prot_dt, detected_proteins = detected_proteins, 
+                                      prot_id_to_uni = db_found_info_vect)
+
+database_found_links <- igraph::graph_from_edgelist(as.matrix(database_found_links), directed = FALSE)
+database_found_links <- igraph::simplify(database_found_links)
+database_found_links <- igraph::as_edgelist(database_found_links)
+write.table(database_found_links, params$output_file,
+            sep = "\t", col.names = FALSE, row.names = FALSE)
+```
+
+
